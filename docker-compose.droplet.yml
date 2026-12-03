@@ -1,0 +1,23 @@
+# Droplet con Traefik ya instalado (red externa «edge»): Altara no publica puertos; Traefik enruta
+# altara.skubits.com al frontend y obtiene el certificado. Uso:
+#   docker compose -f docker-compose.yml -f docker-compose.droplet.yml up -d --no-build
+services:
+  backend:
+    image: altara-backend:prod
+  frontend:
+    image: altara-frontend:prod
+    ports: !reset []
+    networks: [default, edge]
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=edge
+      - traefik.http.routers.altara.rule=Host(`${ALTARA_DOMAIN:-altara.skubits.com}`)
+      - traefik.http.routers.altara.entrypoints=websecure
+      - traefik.http.routers.altara.tls.certresolver=letsencrypt
+      - traefik.http.routers.altara.middlewares=altara-headers
+      - traefik.http.middlewares.altara-headers.headers.stsSeconds=31536000
+      - traefik.http.services.altara.loadbalancer.server.port=80
+
+networks:
+  edge:
+    external: true

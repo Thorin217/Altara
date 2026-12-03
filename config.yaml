@@ -1,0 +1,280 @@
+# Altara · configuración del pipeline de alta de productos (Arcadia Retail)
+# Nada de esto está fijo en el código: el pipeline lo lee al arrancar.
+
+paths:
+  input: data/input
+  output: output
+  expected: data/expected/expected_results.json
+  cache: output/.llm_cache
+
+input_files:
+  excel: Datos_Alta_Productos_Arcadia.xlsx
+  pdf_dir: Fichas_Tecnicas
+  email_dir: Aclaraciones_Proveedor
+
+llm:
+  # gemini | openai | claude_vertex | none   (none = modo sin LLM, línea base)
+  provider: gemini
+  # AI Studio (api key) para desarrollo; vertex=true para la historia productiva.
+  vertex: false
+  vertex_project: null
+  vertex_location: us-central1
+  # Verificado el 2026-12-02 con la clave del proyecto (llamada real con salida estructurada):
+  #   gemini-3.5-flash-lite  OK, ~1 s, sin tokens de razonamiento  → principal
+  #   gemini-4-hydrogen      OK, ~32 s, ~200 tokens de razonamiento → respaldo
+  #   gemini-3.8-flash       503 por alta demanda
+  #   gemini-2.5-flash       404: ya no se habilita para usuarios nuevos
+  models:
+    extraction: gemini-3.5-flash-lite
+    content: gemini-3.5-flash-lite
+    fallback: gemini-4-hydrogen      # solo si el principal falla tras los reintentos
+  # Límites del nivel gratuito leídos en AI Studio (proyecto Altara, 2026-12-02).
+  # El cliente espacia las llamadas para no superar el RPM; el RPD es informativo.
+  rate_limits:
+    gemini-3.5-flash-lite: { rpm: 15, rpd: 500 }
+    gemini-4-hydrogen:     { rpm: 5,  rpd: 20 }
+  temperature: 0
+  max_retries: 3          # reintentos con espera exponencial ante 429/503
+  timeout_s: 60
+  # USD por millón de tokens (los de razonamiento se cobran como salida).
+  # Fuente: precios publicados por terceros a nov-2026; confirmar en ai.google.dev/pricing antes de reportar.
+  pricing_per_million:
+    gemini-3.5-flash-lite: { input: 0.30, output: 2.50 }
+    # gemini-4-hydrogen: precio no verificado; sin entrada aquí, el costo se marca como desconocido.
+
+rules:
+  market_voltage: { min: 110, max: 120 }      # R08
+  title_max_chars: 90                         # R02
+  liters_per_ft3: 28.3168                     # R07
+  # Confianza explicable (ordena la bandeja): se parte de 1 y se resta por cada señal de riesgo.
+  confidence:
+    start: 1.0
+    per_missing: 0.15
+    per_conflict: 0.15
+    voltage: 0.20
+    uncertain_category: 0.20
+    doubtful_category: 0.05
+    misleading_title: 0.10
+    per_invalid_evidence: 0.05
+    per_correction: 0.03
+    per_reclassification: 0.03
+    per_single_source_attribute: 0.01   # obligatorio respaldado por un solo documento
+    per_custom_rule: 0.10               # regla creada en «Reglas de contenido» que bloquea
+  # Atributo diferenciador del título por categoría (R02); solo valores validados.
+  title_differentiator:
+    TV001: [tamaño_pulg]
+    AUD001: [tipo]
+    MON001: [tamaño_pulg, frecuencia_hz]
+    BLD001: [potencia_w, capacidad_l]
+    REF001: [capacidad_ft3]
+    WM001: [capacidad_kg]
+    VAC001: [tipo]
+    SOF001: [puestos]
+    DRY001: [potencia_w]
+    FIT001: [potencia_continua_hp]
+  # Si falta el atributo indicado, el tipo del título se reemplaza (no se afirma "Smart" sin respaldo).
+  title_type_requires:
+    TV001: { attribute: sistema_smart, otherwise: Televisor }
+  # Palabra que acompaña a un entero en el título ("3 puestos").
+  title_suffix: { puestos: puestos, velocidades: velocidades }
+  # Tipo de producto (primera palabra del título) por categoría.
+  title_type:
+    TV001: Smart TV
+    AUD001: Audífonos
+    MON001: Monitor
+    BLD001: Licuadora
+    REF001: Refrigeradora
+    WM001: Lavadora
+    VAC001: Aspiradora
+    SOF001: Sofá
+    DRY001: Secadora de cabello
+    FIT001: Caminadora
+
+# Plantilla de extracción: tipo, unidad y nombre visible de cada atributo de la taxonomía.
+# La unidad se deduce del sufijo del nombre (capacidad_l → L); las listas ajustan los casos especiales.
+templates:
+  units_by_suffix:
+    _pulg: pulg
+    _ft3: ft³
+    _kmh: km/h
+    _rpm: rpm
+    _horas: h
+    _min: min
+    _kg: kg
+    _cm: cm
+    _hp: HP
+    _hz: Hz
+    _ms: ms
+    _w: W
+    _l: L
+    _h: h
+  unit_overrides: { voltaje: V }
+  # Decimales mínimos al mostrar (18.0 ft³, 2.0 HP, 2.0 L), como los escriben las fichas.
+  min_decimals: { ft³: 1, HP: 1, L: 1 }
+  integer: [puertos_hdmi, velocidades, ciclos, puestos, niveles_calor, programas]
+  boolean: [bluetooth, plegable, micrófono, cancelación_ruido, inverter, dispensador, fábrica_hielo,
+            reclinable, iónico, difusor, boquilla_concentradora, ajuste_altura]
+  text: [área_carrera_cm, inclinación, hdr]     # valores compuestos ("130 x 46 cm", "0-12%", "HDR400")
+  labels:
+    tamaño_pulg: Tamaño
+    resolución: Resolución
+    tecnología_panel: Tecnología de panel
+    sistema_smart: Sistema smart
+    puertos_hdmi: Puertos HDMI
+    frecuencia_panel_hz: Frecuencia del panel
+    autonomía_horas: Autonomía
+    cancelación_ruido: Cancelación de ruido
+    tiempo_carga_h: Tiempo de carga
+    tipo_panel: Tipo de panel
+    frecuencia_hz: Frecuencia
+    tiempo_respuesta_ms: Tiempo de respuesta
+    ajuste_altura: Ajuste de altura
+    hdr: HDR
+    potencia_w: Potencia
+    capacidad_l: Capacidad
+    material_vaso: Material del vaso
+    capacidad_ft3: Capacidad
+    tipo_puerta: Tipo de puerta
+    sistema_enfriamiento: Sistema de enfriamiento
+    eficiencia_energética: Eficiencia energética
+    fábrica_hielo: Fábrica de hielo
+    capacidad_kg: Capacidad
+    tipo_carga: Tipo de carga
+    velocidad_centrifugado_rpm: Centrifugado
+    fuente_energía: Fuente de energía
+    capacidad_depósito_l: Capacidad del depósito
+    autonomía_min: Autonomía
+    ancho_cm: Ancho
+    profundidad_cm: Profundidad
+    alto_cm: Alto
+    patas_material: Material de las patas
+    niveles_calor: Niveles de calor
+    boquilla_concentradora: Boquilla concentradora
+    potencia_continua_hp: Potencia continua
+    velocidad_máxima_kmh: Velocidad máxima
+    peso_usuario_máx_kg: Peso máximo del usuario
+    área_carrera_cm: Área de carrera
+
+# ---------------------------------------------------------------------------
+# Lectura de fuentes (modo sin IA y controles del modo con IA)
+# ---------------------------------------------------------------------------
+extraction:
+  # Etiqueta de la ficha técnica → atributo. Solo se usa si el atributo está en la plantilla de la categoría.
+  label_aliases:
+    tamaño_pulg: [Tamaño]
+    resolución: [Resolución]
+    tecnología_panel: [Panel]
+    tipo_panel: [Panel]
+    sistema_smart: [Sistema Smart, Sistema operativo]
+    puertos_hdmi: [HDMI]
+    frecuencia_panel_hz: [Frecuencia]
+    frecuencia_hz: [Frecuencia]
+    tipo: [Tipo]
+    conectividad: [Conectividad]
+    autonomía_horas: [Autonomía]
+    autonomía_min: [Autonomía]
+    cancelación_ruido: [Cancelación de ruido]
+    micrófono: [Micrófono]
+    tiempo_carga_h: [Carga, Tiempo de carga]
+    puertos: [Puertos]
+    tiempo_respuesta_ms: [Respuesta, Tiempo de respuesta]
+    ajuste_altura: [Ajuste altura, Ajuste de altura]
+    hdr: [HDR]
+    potencia_w: [Potencia]
+    capacidad_l: [Capacidad]
+    capacidad_ft3: [Capacidad]
+    capacidad_kg: [Capacidad]
+    velocidades: [Velocidades]
+    voltaje: [Voltaje]
+    material_vaso: [Vaso, Material del vaso]
+    programas: [Programas]
+    tipo_puerta: [Puerta]
+    sistema_enfriamiento: [Enfriamiento]
+    eficiencia_energética: [Eficiencia, Eficiencia energética]
+    dispensador: [Dispensador]
+    fábrica_hielo: [Fábrica de hielo]
+    tipo_carga: [Carga]
+    ciclos: [Ciclos]
+    inverter: [Inverter]
+    velocidad_centrifugado_rpm: [Centrifugado]
+    fuente_energía: [Fuente de energía]
+    capacidad_depósito_l: [Depósito]
+    filtro: [Filtro]
+    accesorios: [Accesorios]
+    puestos: [Puestos]
+    material: [Material, Tapizado]
+    ancho_cm: [Ancho]
+    profundidad_cm: [Profundidad]
+    alto_cm: [Alto]
+    reclinable: [Reclinable]
+    patas_material: [Patas]
+    niveles_calor: [Calor, Niveles de calor]
+    iónico: [Iónico]
+    difusor: [Difusor]
+    boquilla_concentradora: [Boquilla concentradora]
+    potencia_continua_hp: [Potencia continua]
+    velocidad_máxima_kmh: [Velocidad máxima]
+    peso_usuario_máx_kg: [Peso usuario máximo, Peso máximo]
+    plegable: [Plegable]
+    inclinación: [Inclinación]
+    área_carrera_cm: [Área de carrera]
+    color: [Color]
+  # Palabras que nombran un atributo dentro de texto libre ("218 cm ancho", "capacidad de 1.5 L").
+  text_keywords:
+    ancho_cm: [ancho]
+    profundidad_cm: [profundidad]
+    alto_cm: [alto]
+    capacidad_l: [capacidad]
+    capacidad_kg: [capacidad]
+    capacidad_ft3: [capacidad]
+    autonomía_horas: [batería, autonomía]
+    eficiencia_energética: [eficiencia]
+    resolución: [resolución]
+    tamaño_pulg: [pulgadas]
+    potencia_w: [potencia, motor]
+    velocidades: [velocidades]
+  # Sinónimos de unidad tal como aparecen en las fuentes.
+  unit_synonyms:
+    pulg: [pulgadas, pulgada, pulg, '"']
+    h: [horas, hora, hrs, h]
+    min: [minutos, min]
+    ft³: [ft³, ft3, pies cúbicos, pies]
+    L: [litros, litro, l]
+    W: [watts, w]
+    kg: [kg, kilos]
+    cm: [cm]
+    HP: [hp]
+    km/h: [km/h]
+    Hz: [hz]
+    ms: [ms]
+    rpm: [rpm]
+    V: [v, voltios]
+  # Equivalencias de resolución para comparar "4K" con "3840 x 2160".
+  resolution_names:
+    3840x2160: [4k, uhd, 4k uhd, ultra hd]
+    2560x1440: [qhd, 2k, wqhd]
+    1920x1080: [fhd, full hd, 1080p]
+    1366x768: [hd]
+  resolution_labels: { 3840x2160: 4K UHD, 2560x1440: QHD, 1920x1080: Full HD, 1366x768: HD }
+  # Una frase con estas expresiones describe un dato superado, no lo afirma (R06).
+  superseded_markers: [anterior, previa, previo, no debe utilizarse, preproducción, preliminar, inicial, lote anterior]
+  # Frases que niegan que el dato exista ("no indicado", "no especificó").
+  negation_markers: [no indicado, no especific, no detall, sin dato, no incluye]
+
+classification:
+  # Palabras que identifican cada categoría. "strong" la confirma; "weak" solo la sugiere.
+  # "supplier": nombres de categoría del proveedor que se consideran equivalentes (no es reclasificación).
+  # Los niveles de la ruta de la taxonomía ya cuentan como equivalentes.
+  TV001: { strong: [smart tv], weak: [televisor, tv, pantalla], supplier: [pantallas, televisores, tv] }
+  AUD001: { strong: [audífonos, headphones, auriculares], weak: [over-ear, true wireless, tws, in-ear], supplier: [] }
+  MON001: { strong: [monitor], weak: [], supplier: [] }
+  BLD001: { strong: [licuadora], weak: [], supplier: [pequeños electrodomésticos] }
+  REF001: { strong: [refrigeradora, refrigerador], weak: [], supplier: [línea blanca] }
+  WM001: { strong: [lavadora], weak: [], supplier: [línea blanca] }
+  VAC001: { strong: [aspiradora], weak: [canister, vertical inalámbrica], supplier: [] }
+  SOF001: { strong: [sofá, sofa], weak: [], supplier: [] }
+  DRY001: { strong: [secadora de cabello, secadora], weak: [], supplier: [] }
+  FIT001: { strong: [caminadora], weak: [], supplier: [] }
+
+projection:
+  products_per_month: 10000
