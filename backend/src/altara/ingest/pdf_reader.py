@@ -189,18 +189,19 @@ def read_single(pdf_path: Path, product: ProductBase) -> DatasheetBlock:
                           pages=sorted({i.page for i in items}))
 
 
-def _by_filename(pdf_path: Path, products: list[ProductBase]) -> ProductBase | None:
+def _by_filename(pdf_path: Path, products: list[ProductBase]) -> tuple[ProductBase | None, str]:
+    """(producto, cómo): «excel» si el Excel nombra este archivo en su columna de ficha; «nombre» si se dedujo."""
     name = fold(pdf_path.stem)
     for p in products:
         if p.datasheet and fold(Path(p.datasheet).stem) == name:
-            return p
+            return p, "excel"
     for p in products:
         if p.sku and fold(p.sku) in name:
-            return p
+            return p, "nombre"
     for p in products:
         if p.model and len(p.model) >= 3 and fold(p.model).replace(" ", "") in name.replace(" ", "").replace("_", ""):
-            return p
-    return None
+            return p, "nombre"
+    return None, ""
 
 
 # ------------------------------------------------------------------ todas las fichas
@@ -251,12 +252,14 @@ def read_all(pdf_dir: Path, products: list[ProductBase] | None = None,
             for b in free:
                 keep(b)
             continue
-        single = _by_filename(pdf, products)
-        if single:
-            warn.append(f"{pdf.name}: no nombra productos; se asoció a {single.product_id} por el nombre del archivo.")
-            keep(read_single(pdf, single))
-        elif not text.strip():
+        if not text.strip():
             warn.append(f"{pdf.name}: no tiene texto (¿es un escaneo?); no se pudo leer.")
+            continue
+        single, how = _by_filename(pdf, products)
+        if single:
+            if how == "nombre":   # si el Excel lo nombra en su columna de ficha, es lo esperado: sin aviso
+                warn.append(f"{pdf.name}: no nombra productos; se asoció a {single.product_id} por el nombre del archivo.")
+            keep(read_single(pdf, single))
         else:
             warn.append(f"{pdf.name}: no se pudo asociar a ningún producto del Excel.")
     return out

@@ -132,7 +132,7 @@ def settings():
 def _package_out(row, with_files: bool = True) -> dict:
     out = {"id": row.id, "name": row.name, "origin": row.origin, "uploaded_by": row.uploaded_by,
            "created_at": row.created_at, "products": row.products, "suppliers": row.suppliers,
-           "warnings": row.warnings}
+           "warnings": row.warnings, "history": row.history or []}
     if with_files:
         out["files"] = row.files
     return out
@@ -251,6 +251,29 @@ def _register(folder, pkg, name: str, user) -> dict:
     return _package_out(row)
 
 
+@api.post("/packages/{package_id}/files")
+async def add_package_files(package_id: int, files: list[UploadFile] = File(...),
+                            user: User = Depends(auth.current_user)):
+    """Documentos que llegaron después (ficha, corrección): se suman al paquete; luego se reprocesa
+    conservando las decisiones de los productos que no cambiaron."""
+    row = store.get_package(package_id)
+    if row is None:
+        raise HTTPException(404, "Ese paquete no existe.")
+    incoming = [packages.Incoming(f.filename or "", await f.read()) for f in files]
+    try:
+        added, affected, pkg = packages.add_files(Path(row.path), incoming)
+    except packages.PackageError as e:
+        raise HTTPException(400, str(e))
+    _load.cache_clear()
+    store.update_package_summary(row.id, len(pkg.products), sorted({p.base.supplier for p in pkg.products}),
+                                 pkg.warnings, packages.describe_files(pkg, Path(row.path)))
+    store.add_package_event(row.id, {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                                     "user": user.name, "files": added, "products": sorted(affected)})
+    return {"added": added, "affected": sorted(affected),
+            "warnings": [w for w in pkg.warnings if any(n in w for n in added)],
+            "package": _package_out(store.get_package(row.id))}
+
+
 @api.get("/packages/{package_id}")
 def get_package(package_id: int):
     row = store.get_package(package_id)
@@ -271,6 +294,7 @@ def _run_out(r) -> dict:
 class RunIn(BaseModel):
     package_id: int | None = None
     mode: str = "no-llm"
+    keep_decisions: bool = False      # tras agregar documentos: conservar la bitácora de lo que no cambió
 
 
 @api.post("/runs", status_code=202)
@@ -278,8 +302,14 @@ def start_run(body: RunIn, user: User = Depends(auth.current_user)):
     package_id = body.package_id or getattr(store.active_package(), "id", None)
     if package_id is None:
         raise HTTPException(400, "Primero carga un paquete.")
+    carry = None
+    if body.keep_decisions and (prev := store.last_done_run(package_id)):
+        row = store.get_package(package_id)
+        since = prev.started_at.isoformat() if prev.started_at else ""
+        changed = {p for e in (row.history or []) if e["ts"] >= since[:19] for p in e["products"]}
+        carry = (prev.id, changed)
     try:
-        run_id = jobs.start(package_id, use_llm=body.mode == "llm", user=user.name)
+        run_id = jobs.start(package_id, use_llm=body.mode == "llm", user=user.name, carry=carry)
     except jobs.Busy as e:
         raise HTTPException(409, str(e))
     except LLMUnavailable:

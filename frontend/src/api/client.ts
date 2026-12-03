@@ -1,7 +1,7 @@
 import type {
   CatalogProduct, CatalogProductDetail, CategoryTemplate, HumanDecision, Metrics, PackageOverview, PackageRow, Page,
   ProductRecord, PublicationRule, RecordsPage, RuleChange, Run, User,
-  AttributeIn, CategoryIn, TaxAttribute, TaxCategory, TaxonomyManage, CustomRuleIn, ExcelFormat, RulePreview, RulesCatalog, CategoryMap, SupplierDetail, SupplierPolicy, SupplierSettings, SuppliersPage, UnitConversionRow, UnitsData } from "./types";
+  AttributeIn, CategoryIn, TaxAttribute, TaxCategory, TaxonomyManage, CustomRuleIn, ExcelFormat, RulePreview, RulesCatalog, CategoryMap, SupplierDetail, SupplierPolicy, SupplierSettings, SuppliersPage, UnitConversionRow, UnitsData, AddFilesResult } from "./types";
 
 export class ApiError extends Error {
   constructor(public status: number, message: string, public data?: unknown) {
@@ -102,10 +102,16 @@ export const api = {
     return request<PackageOverview>("/packages", { method: "POST", body: form });
   },
 
+  addPackageFiles: (id: number, files: File[]) => {
+    const form = new FormData();
+    files.forEach((f) => form.append("files", f, f.name));
+    return request<AddFilesResult>(`/packages/${id}/files`, { method: "POST", body: form });
+  },
+
   runs: (q: Query = {}) => request<Page<Run>>(`/runs${qs(q)}`),
   run: (id: number) => request<Run>(`/runs/${id}`),
   activeRun: () => request<Run | null>("/runs/active"),
-  startRun: (body: { package_id?: number; mode: "llm" | "no-llm" }) => post<Run>("/runs", body),
+  startRun: (body: { package_id?: number; mode: "llm" | "no-llm"; keep_decisions?: boolean }) => post<Run>("/runs", body),
 
   products: (q: Query = {}) => request<Page<CatalogProduct> & { suppliers: string[] }>(`/catalog/products${qs(q)}`),
   product: (id: string) => request<CatalogProductDetail>(`/catalog/products/${id}`),

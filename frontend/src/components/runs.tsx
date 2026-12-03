@@ -10,7 +10,7 @@ interface RunsCtx {
   /** Cambia cada vez que termina un procesamiento: úsalo como dependencia para recargar datos. */
   version: number;
   llm: { available: boolean; model: string | null };
-  start: (packageId: number | undefined, mode: "llm" | "no-llm") => Promise<Run>;
+  start: (packageId: number | undefined, mode: "llm" | "no-llm", keepDecisions?: boolean) => Promise<Run>;
   openUpload: () => void;
   dismiss: () => void;
 }
@@ -54,8 +54,8 @@ export function RunsProvider({ children }: { children: ReactNode }) {
     };
   }, [poll]);
 
-  const start = useCallback(async (packageId: number | undefined, mode: "llm" | "no-llm") => {
-    const run = await api.startRun({ package_id: packageId, mode });
+  const start = useCallback(async (packageId: number | undefined, mode: "llm" | "no-llm", keepDecisions = false) => {
+    const run = await api.startRun({ package_id: packageId, mode, keep_decisions: keepDecisions });
     setFinished(null);
     setActive(run);
     if (timer.current) clearTimeout(timer.current);

@@ -65,6 +65,12 @@ export default function Detalle() {
             </section>
           )}
 
+          {!r.source_docs.some((d) => d.toLowerCase().endsWith(".pdf")) && (
+            <div className="hint row" style={{ justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+              <span><b>Este producto no tiene ficha técnica.</b> Si el proveedor la envía después, agrégala al paquete y se reprocesa conservando lo ya revisado.</span>
+              <Link className="btn btn-sm" to="/cargas?agregar=1"><Icon name="plus" size={14} />Agregar documentos</Link>
+            </div>
+          )}
           {r.conflicts.filter((c) => !c.resolved).map((c) => <ConflictCard key={c.attribute} c={c} label={label(c.attribute)} />)}
 
           <section className="card">

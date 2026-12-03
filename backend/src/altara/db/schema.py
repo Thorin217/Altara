@@ -47,6 +47,7 @@ class Package(Base):
     products: Mapped[int] = mapped_column(Integer, default=0)
     suppliers: Mapped[list] = mapped_column(JSON, default=list)
     warnings: Mapped[list] = mapped_column(JSON, default=list)
+    history: Mapped[list] = mapped_column(JSON, default=list)   # [{ts, user, files, products}] documentos agregados después
 
 
 class Run(Base):

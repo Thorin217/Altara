@@ -36,7 +36,8 @@ def _evaluate(out: RunOutput, output_dir: Path) -> None:
     (output_dir / "eval_report.md").write_text(report(ev, out.summary), encoding="utf-8")
 
 
-def _execute(run_id: int, pkg: Package, use_llm: bool, only: str | None, output_dir: Path) -> RunOutput:
+def _execute(run_id: int, pkg: Package, use_llm: bool, only: str | None, output_dir: Path,
+             carry: tuple[int, set[str]] | None = None) -> RunOutput:
     store.apply_taxonomy()
     ruleset = store.ruleset()
     store.set_progress(run_id, 0, len(pkg.products), "", state="running")
@@ -48,6 +49,8 @@ def _execute(run_id: int, pkg: Package, use_llm: bool, only: str | None, output_
     write_outputs(out, output_dir)
     _evaluate(out, output_dir)
     store.save_records(run_id, out.records)
+    if carry:
+        out.summary["decisions_kept"] = store.carry_decisions(carry[0], run_id, carry[1])
     store.finish_run(run_id, out.summary)
     return out
 
@@ -102,7 +105,7 @@ def run_now(*, input_dir: str | None, use_llm: bool, only: str | None, output_di
         raise
 
 
-def start(package_id: int, use_llm: bool, user: str) -> int:
+def start(package_id: int, use_llm: bool, user: str, carry: tuple[int, set[str]] | None = None) -> int:
     """Interfaz: crea la corrida y la procesa en un hilo. Devuelve el id de la corrida."""
     busy = Busy("Ya hay un procesamiento en curso. Espera a que termine.")
     if not _lock.acquire(blocking=False):
@@ -125,7 +128,7 @@ def start(package_id: int, use_llm: bool, user: str) -> int:
 
     def work():
         try:
-            _execute(run_id, pkg, use_llm, None, config.path("output"))
+            _execute(run_id, pkg, use_llm, None, config.path("output"), carry)
         except Exception as e:  # el error queda en la corrida para mostrarlo en la interfaz
             traceback.print_exc()
             store.finish_run(run_id, {}, state="failed", error=friendly_error(e))

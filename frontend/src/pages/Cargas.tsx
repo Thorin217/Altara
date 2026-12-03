@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import type { PackageRow, Run } from "../api/types";
 import { useAuth } from "../components/auth";
 import { useRuns } from "../components/runs";
 import { IntakeFlow, TemplateButton } from "../components/IntakeFlow";
+import AddFilesDialog from "../components/AddFilesDialog";
 import {
   Chip, Icon, LoadState, Modal, Pagination, Progress, formatDate, formatDateTime, formatSize, usd, useLoad,
 } from "../components/ui";
@@ -30,6 +31,8 @@ export default function Cargas() {
   const [runPage, setRunPage] = useState(1);
   const [processing, setProcessing] = useState<PackageRow | null>(null);
   const [filesOf, setFilesOf] = useState<number | null>(null);
+  const [params, setParams] = useSearchParams();
+  const [adding, setAdding] = useState<{ id: number; name: string } | null>(null);
   const packages = useLoad(() => api.packages({ p: pkgPage, size: 5 }), [pkgPage, version, active?.id]);
   const runs = useLoad(() => api.runs({ p: runPage, size: 8 }), [runPage, version, active?.id]);
   const current = useLoad(api.package, [version]);
@@ -80,6 +83,8 @@ export default function Cargas() {
                       </td>
                       <td className="actions">
                         <button type="button" className="btn btn-sm" onClick={() => setFilesOf(p.id)}>Archivos</button>
+                        <button type="button" className="btn btn-sm" disabled={!!active} onClick={() => setAdding(p)}
+                          title="Fichas o correos que llegaron después"><Icon name="plus" size={14} />Documentos</button>
                         <button type="button" className="btn btn-sm btn-primary" disabled={!!active} onClick={() => setProcessing(p)}>
                           <Icon name="play" size={14} />{p.last_run ? "Reprocesar" : "Procesar"}
                         </button>
@@ -138,6 +143,10 @@ export default function Cargas() {
 
       {processing && <ProcessDialog pkg={processing} onClose={() => setProcessing(null)} />}
       {filesOf !== null && <FilesDialog id={filesOf} onClose={() => setFilesOf(null)} />}
+      {(adding || (params.get("agregar") && packages.data?.items.find((p) => p.active))) && (
+        <AddFilesDialog pkg={adding ?? packages.data!.items.find((p) => p.active)!}
+          onClose={() => { setAdding(null); if (params.get("agregar")) setParams({}); }} />
+      )}
     </>
   );
 }
@@ -209,6 +218,16 @@ function FilesDialog({ id, onClose }: { id: number; onClose: () => void }) {
   return (
     <Modal title={data ? data.name : "Archivos del paquete"} onClose={onClose} wide>
       <LoadState loading={loading} error={error} />
+      {data?.history && data.history.length > 0 && (
+        <div className="hint" style={{ marginBottom: 12, display: "block" }}>
+          <b>Documentos recibidos después de la carga</b>
+          <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
+            {data.history.map((e, i) => (
+              <li key={i}>{formatDateTime(e.ts)} · {e.user} agregó {e.files.join(", ")} → {e.products.join(", ")}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       {data && (
         <div className="table-wrap flat">
           <table className="grid">

@@ -61,7 +61,7 @@ class SheetLayout:
     header_row: int                       # 1-based
     columns: dict[str, int]               # campo → índice de columna (0-based)
     headers: list[str]
-    source: str = "estandar"              # estandar | automatico | guardado | manual
+    source: str = "estandar"              # estandar | plantilla | automatico | guardado | manual
     signature: str = ""
 
     def letter(self, field_: str) -> str:
@@ -144,6 +144,11 @@ def detect_layout(xlsx: Path, saved: dict[str, dict] | None = None) -> SheetLayo
                            _samples(ws, header_row), sig, missing)
     standard = ws.title == SHEET_PRODUCTS and all(_norm(headers[i]) == _norm(FIELDS[[f[0] for f in FIELDS].index(k)][3][0])
                                                   for k, i in mapped.items())
+    if not standard:   # la plantilla que Altara entrega a los proveedores también es un formato propio
+        from altara.ingest.supplier_template import COLUMNS
+        official = [c[0] for c in COLUMNS]
+        if [h for h in headers if h][:len(official)] == official:
+            return SheetLayout(ws.title, header_row, mapped, headers, "plantilla", sig)
     return SheetLayout(ws.title, header_row, mapped, headers, "estandar" if standard else "automatico", sig)
 
 

@@ -56,6 +56,36 @@ def update_package_summary(package_id: int, products: int, suppliers: list[str],
         s.commit()
 
 
+def add_package_event(package_id: int, event: dict) -> None:
+    with session() as s:
+        pkg = s.get(Package, package_id)
+        pkg.history = [*(pkg.history or []), event]
+        s.commit()
+
+
+def last_done_run(package_id: int) -> Run | None:
+    with session() as s:
+        return s.scalars(select(Run).where(Run.package_id == package_id, Run.state == "done")
+                         .order_by(Run.id.desc()).limit(1)).first()
+
+
+def carry_decisions(from_run: int, to_run: int, exclude: set[str]) -> int:
+    """Al reprocesar porque llegaron documentos nuevos, los productos que no cambiaron conservan su bitácora
+    (decisiones, valores elegidos y datos completados). Los afectados vuelven a revisarse."""
+    with session() as s:
+        rows = list(s.scalars(select(Decision).where(Decision.run_id == from_run).order_by(Decision.id)))
+        n = 0
+        for d in rows:
+            if d.product_id in exclude:
+                continue
+            s.add(Decision(run_id=to_run, product_id=d.product_id, decision=d.decision, user=d.user,
+                           user_id=d.user_id, comment=d.comment, chosen_values=d.chosen_values,
+                           filled_values=d.filled_values, ts=d.ts))
+            n += 1
+        s.commit()
+        return n
+
+
 def get_package(package_id: int) -> Package | None:
     with session() as s:
         return s.get(Package, package_id)

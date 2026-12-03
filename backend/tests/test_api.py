@@ -401,3 +401,38 @@ def test_supplier_template_round_trip(client, tmp_path):
     wait(client, run["id"])
     rec = client.get("/api/records/F002").json()
     assert rec["category_id"] == "BLD001" and not rec["category_changed"] and rec["status"] == "APROBADO", rec["reasons"]
+
+
+def test_documents_arriving_later_are_added_and_decisions_kept(client, tmp_path):
+    """El Excel llega primero; la ficha de un producto llega después. Se agrega al paquete, se reprocesa y
+    los demás productos conservan su bitácora."""
+    from tests.test_formats import make_pdf, make_xlsx
+    login(client)
+    make_xlsx(tmp_path / "alta.xlsx", ["Proveedor", "SKU", "Marca", "Modelo", "Nombre del producto", "Categoría"],
+              [["Orbit Tech", "OR-BL810", "Orbit", "MixPro810", "Licuadora MixPro 810", "Licuadoras"],
+               ["Orbit Tech", "OR-BL820", "Orbit", "MixPro820", "Licuadora MixPro 820", "Licuadoras"]])
+    make_pdf(tmp_path / "OR-BL810.pdf", ["Tipo: Licuadora", "Potencia: 810 W", "Capacidad: 1.5 L", "Velocidades: 5",
+                                         "Voltaje: 120 V"])
+    up = client.post("/api/packages", files=[("files", ("alta.xlsx", (tmp_path / "alta.xlsx").read_bytes(), "x")),
+                                             ("files", ("OR-BL810.pdf", (tmp_path / "OR-BL810.pdf").read_bytes(), "x"))])
+    pid = up.json()["id"]
+    wait(client, client.post("/api/runs", json={"package_id": pid, "mode": "no-llm"}).json()["id"])
+    assert client.get("/api/records/F003").json()["status"] == "REVISION_HUMANA"     # sin ficha
+    client.post("/api/records/F002/decision", json={"decision": "aprobar", "comment": "OK"})
+
+    bad = client.post(f"/api/packages/{pid}/files", files=[("files", ("otro.xlsx", b"x", "x"))])
+    assert bad.status_code == 400 and "paquete nuevo" in bad.json()["detail"]
+    make_pdf(tmp_path / "ajena.pdf", ["Tipo: Licuadora", "Potencia: 500 W"])
+    assert client.post(f"/api/packages/{pid}/files",
+                       files=[("files", ("ajena.pdf", (tmp_path / "ajena.pdf").read_bytes(), "x"))]).status_code == 400
+
+    make_pdf(tmp_path / "OR-BL820.pdf", ["Tipo: Licuadora", "Potencia: 820 W", "Capacidad: 1.8 L", "Velocidades: 6",
+                                         "Voltaje: 120 V"])
+    r = client.post(f"/api/packages/{pid}/files",
+                    files=[("files", ("OR-BL820.pdf", (tmp_path / "OR-BL820.pdf").read_bytes(), "x"))])
+    assert r.status_code == 200 and r.json()["affected"] == ["F003"] and r.json()["package"]["history"][0]["files"] == ["OR-BL820.pdf"]
+    run = client.post("/api/runs", json={"package_id": pid, "mode": "no-llm", "keep_decisions": True}).json()
+    wait(client, run["id"])
+    assert client.get("/api/records/F003").json()["status"] == "APROBADO"
+    kept = client.get("/api/records/F002").json()
+    assert kept["human_decision"]["decision"] == "aprobar" and kept["history"][0]["comment"] == "OK"

@@ -137,6 +137,60 @@ def describe_files(pkg: Package, folder: Path) -> list[dict]:
     return out
 
 
+ADDABLE = {".pdf", ".txt", ".eml"}
+
+
+def add_files(folder: Path, files: list[Incoming]) -> tuple[list[str], set[str], Package]:
+    """Fichas o correos que llegaron después de la carga: se guardan en el paquete, se vuelve a leer y se
+    informa qué productos tocan (por SKU, modelo o nombre de archivo). Si ninguno se asocia, no se guarda nada."""
+    files = [f for f in _expand(files) if _safe_name(f.name)]
+    if not files:
+        raise PackageError("No llegaron archivos.")
+    if any(f.name.lower().endswith(".xlsx") for f in files):
+        raise PackageError("Aquí se agregan fichas y correos. Un Excel nuevo es un paquete nuevo: usa «Cargar paquete».")
+    unknown = sorted({f.name for f in files if Path(f.name).suffix.lower() not in ADDABLE})
+    if unknown:
+        raise PackageError(f"Formato no admitido: {', '.join(unknown[:3])}. Se aceptan .pdf, .txt, .eml o un .zip.")
+    if any(len(f.data) > MAX_FILE for f in files):
+        raise PackageError("Cada archivo puede pesar hasta 20 MB.")
+    cfg = config.load()["input_files"]
+    written: list[Path] = []
+    for f in files:
+        name = _safe_name(f.name)
+        ext = Path(name).suffix.lower()
+        target_dir = folder / (cfg["pdf_dir"] if ext == ".pdf" else cfg["email_dir"])
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / name
+        if target.exists() and target.read_bytes() == f.data:
+            continue                         # ya estaba: no es un documento nuevo
+        n = 2
+        while target.exists():               # versión nueva con el mismo nombre: no se pisa la anterior
+            target = target_dir / f"{Path(name).stem}_v{n}{ext}"
+            n += 1
+        target.write_bytes(f.data)
+        written.append(target)
+    if not written:
+        raise PackageError("Esos archivos ya estaban en el paquete.")
+    names = {p.name for p in written}
+
+    def rollback():
+        for p in written:
+            p.unlink(missing_ok=True)
+
+    try:
+        pkg = open_package(folder)
+    except Exception as e:
+        rollback()
+        raise PackageError(f"No se pudo leer el paquete con los archivos nuevos: {e}")
+    affected = {p.base.product_id for p in pkg.products if any(fr.doc_id in names for fr in p.fragments)}
+    if not affected:
+        notes = [w for w in pkg.warnings if any(n in w for n in names)]
+        rollback()
+        raise PackageError("Ningún archivo se pudo asociar a un producto del paquete"
+                           + (f": {' · '.join(notes)}" if notes else ". Revisa que nombren el SKU o el modelo."))
+    return sorted(names), affected, pkg
+
+
 def save_upload(files: list[Incoming]) -> tuple[Path, Package]:
     files = _expand(files)
     files = [f for f in files if _safe_name(f.name)]

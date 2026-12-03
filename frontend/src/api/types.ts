@@ -223,7 +223,11 @@ export interface PackageOverview {
   products: number;
   suppliers: string[];
   warnings: string[];
+  history?: PackageEvent[];
 }
+
+export interface PackageEvent { ts: string; user: string; files: string[]; products: string[] }
+export interface AddFilesResult { added: string[]; affected: string[]; warnings: string[]; package: PackageOverview }
 
 export interface Evaluation {
   products: number;
