@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="frontend/public/brand/altara-logo-fondo-oscuro.svg">
+    <img src="frontend/public/brand/altara-logo.svg" alt="Altara by Siman" width="260">
+  </picture>
+</p>
+
 # Altara · Alta inteligente de productos eCommerce
 
 Prototipo para Arcadia Retail (caso ficticio). Toma Excel, fichas técnicas en PDF y correos de aclaración de
@@ -11,8 +18,9 @@ evidencia, faltantes, conflictos, título, descripción y un estado `APROBADO` /
 | Pieza | Estado |
 |---|---|
 | Pasos 1–8 del pipeline (ingesta → extracción → verificación → reglas → contenido → decisión → salida) | ✅ |
-| Modo sin IA (línea base) y modo con IA (Gemini), con la misma salida intermedia | ✅ |
-| Evaluación contra `data/expected/expected_results.json` | ✅ 25/25 en ambos modos, 0 aprobados indebidos |
+| Modo sin IA (línea base) y modo con IA, con la misma salida intermedia | ✅ |
+| Proveedor de IA intercambiable (OpenAI o Gemini, por `.env`) y procesamiento en paralelo | ✅ |
+| Evaluación contra `data/expected/expected_results.json` | ✅ 25/25 sin IA y con ambos modelos, 0 aprobados indebidos |
 | API (FastAPI) + PostgreSQL: paquetes, corridas con progreso, registros, decisiones | ✅ |
 | Carga de paquetes desde la interfaz (archivos sueltos o .zip) y procesamiento en segundo plano | ✅ |
 | Reglas de contenido administrables (activar, texto, parámetros) con historial | ✅ solo administradores |
@@ -21,24 +29,31 @@ evidencia, faltantes, conflictos, título, descripción y un estado `APROBADO` /
 | Paquetes con otra estructura: columnas con otros nombres, fichas sin el formato del caso, correos .eml | ✅ |
 | Taxonomía administrable: categorías, atributos, palabras clave, alias de fichas | ✅ |
 | Unidades y conversiones administrables; la IA reconoce unidades y propone factores, una persona los aprueba | ✅ |
+| Plantilla de alta descargable para proveedores y flujo de recepción en Cargas | ✅ |
+| Documentos que llegan después: se suman al paquete y se reprocesa conservando lo revisado | ✅ |
+| Revisor completa datos faltantes declarando la fuente; bitácora por producto | ✅ |
 | Bandeja, panel, catálogo e historial con paginación del lado del servidor | ✅ |
 | Inicio de sesión (scrypt + cookie firmada); decisiones firmadas por el usuario | ✅ |
 | Docker Compose (db · backend · frontend) | ✅ |
-| Tests (`pytest`): ingesta, formatos, reglas, pipeline contra lo esperado, API de punta a punta | ✅ 44 |
+| Tests (`pytest`): ingesta, formatos, reglas, pipeline contra lo esperado, API de punta a punta | ✅ 51 |
 
 ## Resultados (paquete de ejemplo, 25 productos)
 
-| | Sin IA | Con IA (gemini-3.5-flash-lite) |
-|---|---|---|
-| Estados correctos | 25/25 | 25/25 |
-| Aprobados indebidos | 0 | 0 |
-| Costo total / por producto | USD 0 | USD 0.046 / USD 0.0018 |
-| Proyección 10 000 productos/mes | USD 0 | ≈ USD 18 |
+| | Sin IA | OpenAI gpt-4.1-mini | Gemini 3.5 Flash-Lite |
+|---|---|---|---|
+| Estados correctos | 25/25 | 25/25 | 25/25 |
+| Aprobados indebidos | 0 | 0 | 0 |
+| Tiempo (25 productos) | segundos | 26 s (8 en paralelo) | 12 min (capa gratuita: 15 llamadas/min) |
+| Costo por producto | USD 0 | USD 0.0013 | USD 0.0019 |
+| Proyección 10 000 productos/mes | USD 0 | ≈ USD 13 | ≈ USD 19 |
 
-La primera corrida con IA dio 23/25 (dos productos enviados a revisión sin necesidad, nunca un aprobado indebido).
-Las causas se corrigieron en código y en el prompt, no "ajustando la respuesta": el código lee el valor de la celda
-citada de la ficha (la IA solo elige qué fila corresponde), los textos se comparan sin plurales, y el prompt pide
-devolver la unidad original para que la conversión la haga el código (R07).
+Las primeras corridas con IA dieron 23/25 y se corrigieron en código, no «ajustando la respuesta»:
+- Con Gemini, dos productos fueron a revisión sin necesidad. Ahora el código lee el valor de la celda citada (la IA
+  solo elige qué fila corresponde), compara textos sin plurales y hace las conversiones (R07).
+- Con GPT hubo dos aprobados indebidos: el modelo devolvía un solo valor por atributo y ocultaba conflictos. Ahora
+  con IA también corre la extracción por reglas y se suman los candidatos, con la misma verificación de cita.
+
+Detalle de qué hace la IA y con qué herramientas se construyó: [NOTA_USO_IA.md](NOTA_USO_IA.md).
 
 ## Arquitectura
 
@@ -46,7 +61,7 @@ devolver la unidad original para que la conversión la haga el código (R07).
 data/input (xlsx, pdf, txt)
    │
 [1] Ingesta determinística ──────────── código      → fragmentos {doc_id, ubicación, texto, fecha}
-[2] Clasificación + extracción ──────── IA (Gemini) → candidatos con fragment_id + cita textual
+[2] Clasificación + extracción ──────── IA + reglas → candidatos con fragment_id + cita textual
 [3] Verificador de evidencia ────────── código      → descarta citas que no están en la fuente (R03)
 [4] Motor de reglas ─────────────────── código      → R01 R04 R05 R06 R07 R08
 [5] Título (plantilla) + descripción ── código + IA → la IA solo ve el registro validado
@@ -69,7 +84,7 @@ docker compose up --build -d
 open http://localhost:8080        # Cargas › Procesar (con o sin IA), o «Cargar paquete» para subir otro
 # o por línea de comandos:
 docker compose exec backend python -m altara.pipeline --no-llm     # línea base, sin costo
-docker compose exec backend python -m altara.pipeline              # con Gemini (requiere GEMINI_API_KEY)
+docker compose exec backend python -m altara.pipeline              # con IA (OPENAI_API_KEY o GEMINI_API_KEY)
 docker compose exec backend python -m altara.pipeline --dump-sources --only P009   # inspeccionar la ingesta
 ```
 
@@ -132,7 +147,7 @@ Nexa = Audífonos) se confirman en su ficha o desde el detalle de un producto re
 ## Paquetes con otra estructura
 
 - **Excel**: se busca la hoja y la fila de encabezados que más campos reconocen (sinónimos: «Código», «Nombre del
-  producto», «Brand»…). Si falta un campo obligatorio, la carga pide asociar las columnas; con IA disponible, Gemini
+  producto», «Brand»…). Si falta un campo obligatorio, la carga pide asociar las columnas; con IA disponible, la IA
   propone el mapeo (solo puede elegir columnas que existen). El formato se guarda y el próximo Excel igual entra solo.
 - **Fichas PDF**: primero el formato del caso; si no, se ubica cada producto por SKU o modelo y se leen sus tablas o
   sus líneas «Etiqueta: valor» (el resto queda como texto citable); si el PDF no nombra productos, se asocia por el
@@ -168,7 +183,7 @@ casos especiales y nombres visibles están en `config.yaml › templates`. Se pu
 |---|---|---|
 | Leer Excel, PDF y correos | | ✅ openpyxl, pdfplumber |
 | Elegir categoría (enum cerrado de la taxonomía) | ✅ | la cita debe existir; si no, revisión |
-| Mapear especificaciones a atributos de la taxonomía, con cita | ✅ | lee el valor de la celda citada |
+| Mapear especificaciones a atributos de la taxonomía, con cita | ✅ | lee el valor de la celda citada; suma los candidatos de las reglas |
 | Verificar que la cita exista en la fuente y contenga el valor | | ✅ |
 | Resolver conflictos, correcciones, unidades, voltaje, faltantes | | ✅ |
 | Título | | ✅ plantilla |
@@ -181,25 +196,26 @@ casos especiales y nombres visibles están en `config.yaml › templates`. Se pu
 - **P006:** `autonomía_horas` = 7 h por carga; las 21 h del estuche son un dato complementario, no un conflicto.
 - **P023:** pasa a revisión por `TITULO_ENGANOSO`: el título del proveedor anuncia potencia pico (3.0 HP) y la continua es 2.0 HP.
 - **P003:** además del faltante `sistema_smart`, se agrega una nota de categoría dudosa ("Televisor" en "Smart TV").
-- **Stack:** Python por la madurez de las librerías de PDF/Excel/evaluación; Gemini por el nivel gratuito de AI Studio y la ruta a Vertex AI (Batch Prediction) para escalar. El adaptador permite cambiar de proveedor sin tocar el pipeline.
+- **Stack:** Python por la madurez de las librerías de PDF/Excel/evaluación. IA intercambiable: Gemini (nivel gratuito para desarrollar) u OpenAI (producción), elegidos con `ALTARA_LLM_PROVIDER`; el adaptador permite sumar otro proveedor según convenio sin tocar el pipeline.
+- **Lista de productos:** el caso no define cómo llega. Arcadia entrega su plantilla de alta al proveedor; un Excel distinto se reconoce o se asocia una vez. Armar la lista solo desde documentos queda como pregunta abierta.
 
 ## Estructura
 
 ```
 config.yaml                      modelo, rutas, umbrales, precios
 docker-compose.yml  .env.example
-data/input/                      paquete original (no se modifica)
-data/expected/expected_results.json
+data/                            paquete del caso (no se publica en el repositorio; ver data/README.md)
 backend/src/altara/
   models.py  config.py  pipeline.py  evaluate.py
-  ingest/   excel_reader · pdf_reader · email_reader · image_reader (extensión)
+  ingest/   excel_reader · pdf_reader · email_reader · supplier_template · mapping_ai
   llm/      client.py (adaptador + caché + costo) · prompts.py
   normalize.py                   interpretación de valores (unidades, rangos, resolución, sí/no)
   extract.py  verify_evidence.py  content.py  verify_content.py  decide.py
-  rules/    classify · corrections · conflicts · units · voltage · settings (reglas vigentes)
+  rules/    classify · corrections · conflicts · units · unit_ai · voltage · custom · settings
   jobs.py   packages.py          procesamiento en segundo plano · cargas
   db/       schema.py · store.py
   api/      main.py
 frontend/src/  api/ · components/ · pages/ · styles/
-docs/DEPLOY_DIGITALOCEAN.md
+docs/DEPLOY_DIGITALOCEAN.md     despliegue (Droplet + Traefik + Cloudflare)
+NOTA_USO_IA.md                   herramientas de IA usadas y para qué
 ```
