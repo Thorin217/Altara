@@ -39,9 +39,9 @@ async def lifespan(_: FastAPI):
         store.apply_taxonomy()
     except Exception:   # sin paquete de referencia montado: se usa la taxonomía de cada paquete
         pass
-    sample = store.ensure_sample_package()
     try:
-        store.ensure_rules(_load(sample.path).rules)
+        reference = store.ensure_sample_package().path if store.sample_enabled() else str(config.path("input"))
+        store.ensure_rules(_load(reference).rules)
     except Exception:   # sin paquete de ejemplo montado: las reglas se siembran con la primera carga
         pass
     yield
@@ -60,6 +60,8 @@ def _load(path: str) -> Package:
 
 def active() -> tuple[int, Package]:
     row = store.active_package()
+    if row is None:      # aún no se cargó ningún paquete
+        return 0, Package(products=[], taxonomy=store.master_taxonomy(), rules=[], warnings=[])
     return row.id, _load(row.path)
 
 
@@ -148,6 +150,8 @@ def _refresh_summary(row) -> None:
 @api.get("/package")
 def package_overview():
     row = store.active_package()
+    if row is None:
+        raise HTTPException(404, "Aún no hay paquetes cargados.")
     _refresh_summary(row)
     return _package_out(store.get_package(row.id))
 
@@ -162,7 +166,8 @@ def list_packages(p: int = PageQ, size: int = SizeQ):
     for run in runs:   # más reciente primero
         if run.package_id and run.package_id not in last:
             last[run.package_id] = _run_out(run)
-    active_id = store.active_package().id
+    active_row = store.active_package()
+    active_id = active_row.id if active_row else None
     items = [{**_package_out(store.get_package(r.id), with_files=False), "last_run": last.get(r.id),
               "active": r.id == active_id} for r in rows]
     return page(items, p, size)
@@ -270,7 +275,9 @@ class RunIn(BaseModel):
 
 @api.post("/runs", status_code=202)
 def start_run(body: RunIn, user: User = Depends(auth.current_user)):
-    package_id = body.package_id or store.active_package().id
+    package_id = body.package_id or getattr(store.active_package(), "id", None)
+    if package_id is None:
+        raise HTTPException(400, "Primero carga un paquete.")
     try:
         run_id = jobs.start(package_id, use_llm=body.mode == "llm", user=user.name)
     except jobs.Busy as e:
@@ -306,7 +313,7 @@ def run_detail(run_id: int):
 # ---------------------------------------------------------------- catálogo
 def _status_by_product() -> dict[str, dict]:
     run = store.latest_run()
-    if run is None or run.package_id != store.active_package().id:
+    if run is None or run.package_id != getattr(store.active_package(), "id", None):
         return {}
     return {r["product_id"]: r for r in store.records(run.id)}
 
@@ -851,7 +858,8 @@ def _supplier_row(row, score, settings: dict) -> dict:
 def _all_suppliers() -> list[dict]:
     if not store.list_suppliers():   # primera vez: registra los del paquete de ejemplo
         try:
-            _refresh_summary(store.active_package())
+            if row := store.active_package():
+                _refresh_summary(row)
         except Exception:
             pass
     settings = store.supplier_settings()

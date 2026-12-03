@@ -10,8 +10,10 @@ from altara import config
 
 
 @pytest.fixture()
-def client(tmp_path, monkeypatch):
+def client(tmp_path, monkeypatch, request):
     from altara.db import schema
+    if getattr(request, "param", None) == "limpio":
+        monkeypatch.setenv("ALTARA_SAMPLE_PACKAGE", "0")
 
     real_path = config.path
 
@@ -338,3 +340,17 @@ def test_unit_without_conversion_is_proposed_then_approved(client, tmp_path):
     assert rec["status"] == "APROBADO", rec["reasons"]
     assert cap["value"] == 1.77 and cap["source_value"] == "60 oz" and cap["conversion"].startswith("60 oz × 0.0295735")
     assert not client.get("/api/units").json()["proposals"]
+
+
+@pytest.mark.parametrize("client", ["limpio"], indirect=True)
+def test_clean_install_starts_without_packages(client):
+    """Producción: sin paquete de ejemplo registrado; taxonomía y reglas del caso igual quedan sembradas."""
+    login(client)
+    assert client.get("/api/packages").json()["total"] == 0
+    assert client.get("/api/package").status_code == 404
+    for url in ("/api/metrics", "/api/catalog/products", "/api/suppliers", "/api/runs"):
+        r = client.get(url)
+        assert r.status_code == 200, (url, r.text)
+    assert len(client.get("/api/taxonomy").json()) == 10
+    assert len(client.get("/api/rules").json()) == 10
+    assert client.post("/api/runs", json={"mode": "no-llm"}).status_code == 400

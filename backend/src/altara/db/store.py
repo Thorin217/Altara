@@ -1,6 +1,7 @@
 """Operaciones de lectura y escritura que usan la API y el pipeline."""
 from __future__ import annotations
 
+import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -65,7 +66,13 @@ def list_packages() -> list[Package]:
         return list(s.scalars(select(Package).order_by(Package.id.desc())))
 
 
-def active_package() -> Package:
+def sample_enabled() -> bool:
+    """ALTARA_SAMPLE_PACKAGE=0 (producción): no se registra el paquete de ejemplo; data/input solo siembra
+    la taxonomía y las reglas, y los paquetes se cargan desde la interfaz."""
+    return os.environ.get("ALTARA_SAMPLE_PACKAGE", "1") != "0"
+
+
+def active_package() -> Package | None:
     """El del último procesamiento terminado; si no hay, el último cargado."""
     run = latest_run()
     if run and run.package_id:
@@ -74,7 +81,7 @@ def active_package() -> Package:
             return pkg
     with session() as s:
         pkg = s.scalars(select(Package).order_by(Package.id.desc())).first()
-    return pkg or ensure_sample_package()
+    return pkg or (ensure_sample_package() if sample_enabled() else None)
 
 
 # --------------------------------------------------------------------------- reglas
