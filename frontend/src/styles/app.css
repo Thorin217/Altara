@@ -630,3 +630,26 @@ td.right { text-align: right; }
 .factor input { width: 140px; }
 .count-dot { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; margin-left: 6px; border-radius: 999px;
   background: var(--cardinal); color: #fff; font-size: 11px; font-weight: 700; }
+
+/* dato completado por el revisor y bitácora */
+.fill-form { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; padding: 14px; border: 1px dashed var(--borde-fuerte); border-radius: 12px; background: #fff; }
+.audit { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 14px; }
+.audit li { display: grid; grid-template-columns: 14px 1fr; gap: 10px; font-size: 14px; }
+.audit-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--endeavour); margin-top: 5px; }
+
+/* proceso de recepción: plantilla → proveedor → carga → revisión */
+.intake { padding: 18px; }
+.intake-steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; counter-reset: s; }
+.intake-steps li { position: relative; display: flex; gap: 10px; }
+.intake-steps li:not(:last-child)::after { content: ""; position: absolute; top: 13px; left: 34px; right: -12px; height: 1px; background: var(--borde); }
+.intake-n { flex: none; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-size: 13px; font-weight: 700;
+  background: var(--info-bg); color: var(--endeavour); position: relative; z-index: 1; }
+.intake-body { display: flex; flex-direction: column; gap: 4px; padding-top: 34px; margin-left: -36px; }
+.intake-icon { display: none; }
+.intake-action { margin-top: 6px; }
+@media (max-width: 900px) { .intake-steps { grid-template-columns: 1fr 1fr; } .intake-steps li::after { display: none; } }
+.pkg-check { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.pkg-item { display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--borde); border-radius: 12px; font-size: 13px; color: var(--gris-700); }
+.pkg-item span { display: flex; flex-direction: column; }
+.pkg-item small { color: var(--gris); }
+.pkg-item.ok { border-color: #B7E0C4; background: #F1FAF4; color: #1E6B3A; }

@@ -354,3 +354,50 @@ def test_clean_install_starts_without_packages(client):
     assert len(client.get("/api/taxonomy").json()) == 10
     assert len(client.get("/api/rules").json()) == 10
     assert client.post("/api/runs", json={"mode": "no-llm"}).status_code == 400
+
+
+def test_reviewer_fills_missing_value_with_audit_trail(client):
+    login(client)
+    run_base(client)
+    p008 = client.get("/api/records/P008").json()
+    missing = p008["missing_required"][0]
+    bad = client.post("/api/records/P008/decision", json={"decision": "editar",
+                      "filled_values": {missing: {"value": "2 HDMI", "source": "otro"}}})
+    assert bad.status_code == 400                                   # «otra fuente» exige explicar
+    assert client.post("/api/records/P008/decision", json={"decision": "editar",
+                       "filled_values": {"potencia_w": {"value": "1", "source": "correo"}}}).status_code == 400
+    r = client.post("/api/records/P008/decision", json={"decision": "editar", "comment": "Confirmado",
+                    "filled_values": {missing: {"value": "2 HDMI", "source": "correo", "note": "Respuesta del 3/12"}}})
+    assert r.status_code == 200
+    client.post("/api/records/P008/decision", json={"decision": "aprobar"})
+    rec = client.get("/api/records/P008").json()
+    assert rec["filled_values"][missing]["value"] == "2 HDMI" and rec["filled_values"][missing]["user"]
+    assert [h["decision"] for h in rec["history"]] == ["aprobar", "editar"]
+    assert rec["history"][1]["filled_values"][missing]["source_label"] == "Correo del proveedor"
+
+
+def test_supplier_template_round_trip(client, tmp_path):
+    """La plantilla que se descarga, llenada por el proveedor, entra sin pedir mapeo y sin reclasificar."""
+    import io as _io
+    from openpyxl import load_workbook
+    from tests.test_formats import make_pdf
+    login(client)
+    r = client.get("/api/supplier-template")
+    assert r.status_code == 200 and "Plantilla_alta_productos.xlsx" in r.headers["content-disposition"]
+    wb = load_workbook(_io.BytesIO(r.content))
+    assert wb.sheetnames == ["Productos", "Categorías", "Cómo llenarla"]
+    cats = [row[0].value for row in wb["Categorías"].iter_rows(min_row=2)]
+    assert "Licuadoras" in cats and len(cats) == 10
+    wb["Productos"].append(["Orbit Tech", "OR-BL990", "Orbit", "MixPro990", "Licuadora MixPro 990", "Licuadoras",
+                            "", 99, "", ""])
+    buf = _io.BytesIO()
+    wb.save(buf)
+    pdf = tmp_path / "OR-BL990.pdf"
+    make_pdf(pdf, ["Tipo: Licuadora", "Potencia: 990 W", "Capacidad: 1.8 L", "Velocidades: 5", "Voltaje: 120 V"])
+    up = client.post("/api/packages", files=[("files", ("alta.xlsx", buf.getvalue(), "application/octet-stream")),
+                                             ("files", ("OR-BL990.pdf", pdf.read_bytes(), "application/pdf"))])
+    assert up.status_code == 201, up.text
+    run = client.post("/api/runs", json={"package_id": up.json()["id"], "mode": "no-llm"}).json()
+    wait(client, run["id"])
+    rec = client.get("/api/records/F002").json()
+    assert rec["category_id"] == "BLD001" and not rec["category_changed"] and rec["status"] == "APROBADO", rec["reasons"]

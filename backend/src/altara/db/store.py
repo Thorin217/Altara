@@ -319,13 +319,15 @@ def _decisions(s, run_id: int) -> dict[str, Decision]:
     return out
 
 
+def _decision_out(d: Decision) -> dict:
+    return HumanDecision(decision=d.decision, user=d.user, ts=d.ts.isoformat(timespec="seconds"), comment=d.comment,
+                         chosen_values=d.chosen_values or {}, filled_values=d.filled_values or {}).model_dump(mode="json")
+
+
 def _with_decision(rec: Record, d: Decision | None) -> dict:
     data = dict(rec.data)
     if d:
-        data["human_decision"] = HumanDecision(
-            decision=d.decision, user=d.user, ts=d.ts.isoformat(timespec="seconds"),
-            comment=d.comment, chosen_values=d.chosen_values or {},
-        ).model_dump(mode="json")
+        data["human_decision"] = _decision_out(d)
     return data
 
 
@@ -341,15 +343,23 @@ def record(run_id: int, product_id: str) -> dict | None:
         rec = s.scalars(select(Record).where(Record.run_id == run_id, Record.product_id == product_id)).first()
         if rec is None:
             return None
-        d = s.scalars(select(Decision).where(Decision.run_id == run_id, Decision.product_id == product_id)
-                      .order_by(Decision.id.desc()).limit(1)).first()
-        return _with_decision(rec, d)
+        history = list(s.scalars(select(Decision).where(Decision.run_id == run_id, Decision.product_id == product_id)
+                                 .order_by(Decision.id.desc())))
+        data = _with_decision(rec, history[0] if history else None)
+        # Bitácora: todas las decisiones, de la más reciente a la más antigua; los datos completados se acumulan.
+        data["history"] = [_decision_out(d) for d in history]
+        filled: dict[str, dict] = {}
+        for d in reversed(history):
+            for name, v in (d.filled_values or {}).items():
+                filled[name] = {**v, "user": d.user, "ts": d.ts.isoformat(timespec="seconds")}
+        data["filled_values"] = filled
+        return data
 
 
 def save_decision(run_id: int, product_id: str, d: HumanDecision, user_id: int | None = None) -> None:
     with session() as s:
         s.add(Decision(run_id=run_id, product_id=product_id, decision=d.decision, user=d.user, user_id=user_id,
-                       comment=d.comment, chosen_values=d.chosen_values))
+                       comment=d.comment, chosen_values=d.chosen_values, filled_values=d.filled_values))
         s.commit()
 
 

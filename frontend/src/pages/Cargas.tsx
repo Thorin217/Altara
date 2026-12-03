@@ -4,6 +4,7 @@ import { api } from "../api/client";
 import type { PackageRow, Run } from "../api/types";
 import { useAuth } from "../components/auth";
 import { useRuns } from "../components/runs";
+import { IntakeFlow, TemplateButton } from "../components/IntakeFlow";
 import {
   Chip, Icon, LoadState, Modal, Pagination, Progress, formatDate, formatDateTime, formatSize, usd, useLoad,
 } from "../components/ui";
@@ -40,8 +41,13 @@ export default function Cargas() {
           <h1>Cargas</h1>
           <p className="muted">Paquetes de proveedores recibidos y su procesamiento.</p>
         </div>
-        <button type="button" className="btn btn-brand" onClick={openUpload}><Icon name="upload" size={18} />Cargar paquete</button>
+        <div className="row" style={{ gap: 8 }}>
+          <TemplateButton />
+          <button type="button" className="btn btn-brand" onClick={openUpload}><Icon name="upload" size={18} />Cargar paquete</button>
+        </div>
       </div>
+
+      <IntakeFlow />
 
       {active && <ActiveRun run={active} />}
 

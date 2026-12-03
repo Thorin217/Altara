@@ -113,6 +113,7 @@ class Decision(Base):
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     comment: Mapped[str] = mapped_column(Text, default="")
     chosen_values: Mapped[dict] = mapped_column(JSON, default=dict)
+    filled_values: Mapped[dict] = mapped_column(JSON, default=dict)   # {atributo: {value, source, note}}
     ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 

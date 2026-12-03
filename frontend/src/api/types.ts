@@ -48,7 +48,10 @@ export interface HumanDecision {
   ts: string;
   comment: string;
   chosen_values: Record<string, string>;
+  filled_values?: Record<string, FilledValue>;
 }
+
+export interface FilledValue { value: string; source: string; source_label?: string; note: string; user?: string; ts?: string }
 
 export interface ProductRecord {
   product_id: string;
@@ -73,6 +76,8 @@ export interface ProductRecord {
   confidence: number;
   llm_usage: { input_tokens: number; output_tokens: number; cost_usd: number; model: string; latency_ms?: number };
   human_decision?: HumanDecision | null;
+  history?: HumanDecision[];
+  filled_values?: Record<string, FilledValue>;
   invalid_evidence_count: number;
   source_docs: string[];
   confidence_factors: string[];

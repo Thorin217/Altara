@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api/client";
-import type { AttributeValue, ProductRecord } from "../api/types";
+import type { AttributeValue, FilledValue, ProductRecord } from "../api/types";
 import {
   AttrChip, Chip, Confidence, EvidenceQuote, Icon, LoadState, REASON_LABEL, SOURCE_LABEL, StatusChip, formatDate, useAttributeSpecs,
   useLoad,
@@ -12,7 +12,8 @@ const fmt = (a: AttributeValue) =>
   typeof a.value === "boolean" ? (a.value ? "Sí" : "No")
     : `${a.value}${a.unit ? ` ${a.unit}` : ""}${a.complement ? ` ${a.complement}` : ""}`;
 
-const DECISION: Record<string, string> = { aprobar: "Aprobado", rechazar: "Rechazado", editar: "Edición guardada" };
+const DECISION: Record<string, string> = { aprobar: "Aprobó", rechazar: "Rechazó", editar: "Guardó cambios" };
+const DECIDED: Record<string, string> = { aprobar: "Aprobado", rechazar: "Rechazado", editar: "Edición guardada" };
 
 export default function Detalle() {
   const { id = "" } = useParams();
@@ -36,7 +37,7 @@ export default function Detalle() {
         <>
           <header className="stack">
             <div className="row"><span className="cell-id">{r.product_id}</span><StatusChip status={r.status} />
-              {r.human_decision && <Chip tone="neutro" icon="shield">{DECISION[r.human_decision.decision]} por {r.human_decision.user}</Chip>}</div>
+              {r.human_decision && <Chip tone="neutro" icon="shield">{DECIDED[r.human_decision.decision]} por {r.human_decision.user}</Chip>}</div>
             <h1>{r.suggested_title}</h1>
             <div className="muted">
               SKU {r.sku} · {r.brand} {r.model} · {r.supplier_info?.id
@@ -71,17 +72,26 @@ export default function Detalle() {
             {r.attributes.map((a) => <AttrRow key={a.name + String(a.value)} a={a} label={label(a.name)} />)}
             {r.missing_required.map((m) => {
               const unit = r.reasons.find((x) => x.code === "UNIDAD_SIN_CONVERSION" && x.attribute === m);
+              const filled = r.filled_values?.[m];
               return (
                 <details className="attr" key={m}>
                   <summary>
                     <b>{label(m)}</b>
-                    <span className="muted">{unit ? unit.message.replace(/^[^:]+:\s*/, "").split(", pero")[0] : "No disponible en las fuentes"}</span>
-                    <Chip tone="warn" icon="alert">{unit ? "Sin conversión" : "Faltante"}</Chip><span />
+                    {filled
+                      ? <span><b>{filled.value}</b><span className="muted"> · {filled.source_label} · {filled.user}</span></span>
+                      : <span className="muted">{unit ? unit.message.replace(/^[^:]+:\s*/, "").split(", pero")[0] : "No disponible en las fuentes"}</span>}
+                    {filled
+                      ? <Chip tone="info" icon="edit">Completado por revisor</Chip>
+                      : <Chip tone="warn" icon="alert">{unit ? "Sin conversión" : "Faltante"}</Chip>}
+                    <span />
                   </summary>
-                  <div className="attr-body muted">
-                    {unit
-                      ? <>{unit.message} <Link to="/catalogo/taxonomia?vista=unidades">Revisar en Unidades</Link></>
-                      : "Atributo obligatorio. Ninguna fuente lo menciona; no se inventó ningún valor."}
+                  <div className="attr-body">
+                    <p className="muted" style={{ margin: 0 }}>
+                      {unit
+                        ? <>{unit.message} <Link to="/catalogo/taxonomia?vista=unidades">Revisar en Unidades</Link></>
+                        : "Atributo obligatorio. Ninguna fuente del paquete lo menciona; Altara no inventó ningún valor."}
+                    </p>
+                    <FillForm r={r} attr={m} label={label(m)} filled={filled} onSaved={setData} />
                   </div>
                 </details>
               );
@@ -115,6 +125,7 @@ export default function Detalle() {
           </section>
 
           <DecisionPanel r={r} onSaved={setData} label={label} />
+          <AuditLog r={r} label={label} />
           <p className="muted small">
             {r.mode === "llm" ? `Extraído con IA (${r.llm_usage.model}) · ${r.llm_usage.input_tokens + r.llm_usage.output_tokens} tokens · USD ${r.llm_usage.cost_usd.toFixed(4)}` : "Extraído por reglas, sin IA"}
           </p>
@@ -173,6 +184,101 @@ function ConflictCard({ c, label }: { c: ProductRecord["conflicts"][number]; lab
   );
 }
 
+const FILL_SOURCES: [string, string][] = [
+  ["correo", "Correo del proveedor"], ["llamada", "Llamada con el proveedor"], ["fabricante", "Sitio o manual del fabricante"],
+  ["producto", "Producto físico o empaque"], ["otro", "Otra fuente"],
+];
+
+/** El revisor completa un dato que ninguna fuente trae. Queda en la bitácora con su fuente; no se inventa: se declara. */
+function FillForm({ r, attr, label, filled, onSaved }: {
+  r: ProductRecord; attr: string; label: string; filled?: FilledValue; onSaved: (r: ProductRecord) => void;
+}) {
+  const [open, setOpen] = useState(!filled);
+  const [value, setValue] = useState(filled?.value ?? "");
+  const [source, setSource] = useState(filled?.source ?? "");
+  const [note, setNote] = useState(filled?.note ?? "");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  if (filled && !open) {
+    return (
+      <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+        <span className="small">Fuente: <b>{filled.source_label}</b>{filled.note && <> · «{filled.note}»</>} · {filled.user}{filled.ts && ` · ${new Date(filled.ts).toLocaleString("es")}`}</span>
+        <button type="button" className="btn btn-sm" onClick={() => setOpen(true)}><Icon name="edit" size={14} />Cambiar</button>
+      </div>
+    );
+  }
+  async function save() {
+    setBusy(true);
+    setErr(null);
+    try {
+      onSaved(await api.decide(r.product_id, { decision: "editar", comment: "", chosen_values: {},
+                                                filled_values: { [attr]: { value, source, note } } }));
+      setOpen(false);
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="fill-form">
+      <div className="builder-row">
+        <div className="field grow">
+          <label htmlFor={`fv-${attr}`}>{label}</label>
+          <input id={`fv-${attr}`} value={value} placeholder="Valor confirmado" onChange={(e) => setValue(e.target.value)} />
+        </div>
+        <div className="field grow">
+          <label htmlFor={`fs-${attr}`}>¿De dónde sale?</label>
+          <select id={`fs-${attr}`} value={source} onChange={(e) => setSource(e.target.value)}>
+            <option value="">Elige la fuente…</option>
+            {FILL_SOURCES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          </select>
+        </div>
+      </div>
+      <div className="field">
+        <label htmlFor={`fn-${attr}`}>Nota{source === "otro" ? "" : " (opcional)"}</label>
+        <input id={`fn-${attr}`} value={note} placeholder="p. ej. Respuesta del proveedor del 3 de diciembre" onChange={(e) => setNote(e.target.value)} />
+      </div>
+      {err && <div className="error" role="alert">{err}</div>}
+      <div className="row" style={{ gap: 8, justifyContent: "flex-end" }}>
+        {filled && <button type="button" className="btn btn-sm" onClick={() => setOpen(false)}>Cancelar</button>}
+        <button type="button" className="btn btn-sm btn-primary" disabled={busy || !value.trim() || !source} onClick={save}>
+          <Icon name="check" size={14} />Guardar dato
+        </button>
+      </div>
+      <span className="muted small">Queda en la bitácora a tu nombre, con la fuente que indiques.</span>
+    </div>
+  );
+}
+
+function AuditLog({ r, label }: { r: ProductRecord; label: (n: string) => string }) {
+  const h = r.history ?? [];
+  if (!h.length) return null;
+  return (
+    <section className="card">
+      <div className="card-head"><h2>Bitácora</h2><span className="muted">{h.length} registro{h.length === 1 ? "" : "s"}</span></div>
+      <ol className="audit">
+        {h.map((d, i) => (
+          <li key={i}>
+            <span className="audit-dot" />
+            <div>
+              <div><b>{d.user}</b> · {d.decision === "editar" && Object.keys(d.filled_values ?? {}).length ? "completó datos" : DECISION[d.decision].toLowerCase()}
+                <span className="muted small"> · {new Date(d.ts).toLocaleString("es")}</span></div>
+              {Object.entries(d.filled_values ?? {}).map(([k, f]) => (
+                <div key={k} className="small">{label(k)} = <b>{f.value}</b> · {f.source_label}{f.note && <> · «{f.note}»</>}</div>
+              ))}
+              {Object.entries(d.chosen_values ?? {}).map(([k, v]) => (
+                <div key={k} className="small">{label(k)}: eligió <b>{v}</b> entre las fuentes en conflicto</div>
+              ))}
+              {d.comment && <div className="small muted">«{d.comment}»</div>}
+            </div>
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
 function DecisionPanel({ r, onSaved, label }: { r: ProductRecord; onSaved: (r: ProductRecord) => void; label: (n: string) => string }) {
   const { user } = useAuth();
   const navigate = useNavigate();
@@ -206,7 +312,7 @@ function DecisionPanel({ r, onSaved, label }: { r: ProductRecord; onSaved: (r: P
       <h2 id="dec">Decisión</h2>
       {r.human_decision && (
         <div className="muted">
-          Última decisión: <b>{DECISION[r.human_decision.decision]}</b> por {r.human_decision.user} · {new Date(r.human_decision.ts).toLocaleString("es")}
+          Última decisión: <b>{DECIDED[r.human_decision.decision]}</b> por {r.human_decision.user} · {new Date(r.human_decision.ts).toLocaleString("es")}
           {r.human_decision.comment && <> · «{r.human_decision.comment}»</>}
         </div>
       )}
@@ -229,7 +335,7 @@ function DecisionPanel({ r, onSaved, label }: { r: ProductRecord; onSaved: (r: P
         <div className="row">
           <button className="btn btn-primary" disabled={busy} onClick={() => send("aprobar")}><Icon name="check" size={18} />Aprobar</button>
           {r.queue?.next && <button className="btn" disabled={busy} onClick={() => send("aprobar", true)}>Aprobar y seguir<Icon name="right" size={16} /></button>}
-          <button className="btn" disabled={busy} onClick={() => send("editar")}>Guardar edición</button>
+          {open.length > 0 && <button className="btn" disabled={busy} onClick={() => send("editar")}>Guardar sin decidir</button>}
           <button className="btn btn-danger" disabled={busy} onClick={() => send("rechazar")}>Rechazar</button>
         </div>
         {user && <span className="muted" style={{ fontSize: 13 }}>Se registrará a nombre de {user.name}</span>}

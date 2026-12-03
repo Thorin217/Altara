@@ -28,6 +28,12 @@ llm:
     extraction: gemini-3.5-flash-lite
     content: gemini-3.5-flash-lite
     fallback: gemini-4-hydrogen      # solo si el principal falla tras los reintentos
+  # OpenAI (ALTARA_LLM_PROVIDER=openai + OPENAI_API_KEY en .env). Modelo sin razonamiento: rápido y estable
+  # para extraer con salida estructurada. Disponible en la cuenta, verificado 2026-12-03.
+  openai_models:
+    extraction: gpt-4.1-mini
+    content: gpt-4.1-mini
+    fallback: null
   # Límites del nivel gratuito leídos en AI Studio (proyecto Altara, 2026-12-02).
   # El cliente espacia las llamadas para no superar el RPM; el RPD es informativo.
   rate_limits:
@@ -35,11 +41,13 @@ llm:
     gemini-4-hydrogen:     { rpm: 5,  rpd: 20 }
   temperature: 0
   max_retries: 3          # reintentos con espera exponencial ante 429/503
+  workers: 4              # productos en paralelo con IA (ALTARA_WORKERS en .env lo reemplaza)
   timeout_s: 60
   # USD por millón de tokens (los de razonamiento se cobran como salida).
   # Fuente: precios publicados por terceros a nov-2026; confirmar en ai.google.dev/pricing antes de reportar.
   pricing_per_million:
     gemini-3.5-flash-lite: { input: 0.30, output: 2.50 }
+    gpt-4.1-mini: { input: 0.40, output: 1.60 }    # precio de lista OpenAI; confirmar en openai.com/api/pricing
     # gemini-4-hydrogen: precio no verificado; sin entrada aquí, el costo se marca como desconocido.
 
 rules:

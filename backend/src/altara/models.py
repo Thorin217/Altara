@@ -138,6 +138,7 @@ class HumanDecision(BaseModel):
     ts: str
     comment: str = ""
     chosen_values: dict[str, str] = Field(default_factory=dict)  # EXTENSIÓN: conflicto resuelto por el revisor
+    filled_values: dict[str, dict] = Field(default_factory=dict)  # dato completado por el revisor, con su fuente
 
 
 class LLMUsage(BaseModel):

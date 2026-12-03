@@ -21,3 +21,23 @@ def test_unknown_price_is_flagged_not_free():
 
 def test_no_llm_mode_is_disabled():
     assert LLMClient(provider="none").enabled is False
+
+
+def test_throttle_is_shared_between_threads(monkeypatch):
+    """Con varios productos en paralelo, el RPM se respeta entre todos los hilos."""
+    import threading
+    import time as _t
+    from altara.llm.client import LLMClient
+    monkeypatch.setenv("GEMINI_RPM", "600")              # una llamada cada 0.1 s
+    c = LLMClient()
+    model = c.model_for("extraction")
+    c._last_call.clear()
+    stamps = []
+    def call():
+        c._throttle(model)
+        stamps.append(_t.monotonic())
+    threads = [threading.Thread(target=call) for _ in range(6)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    stamps.sort()
+    assert all(b - a >= 0.09 for a, b in zip(stamps, stamps[1:]))

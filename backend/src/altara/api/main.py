@@ -477,6 +477,17 @@ def update_attribute(name: str, body: AttributeIn, user: User = Depends(auth.req
     return _save_attribute(name, body, user)
 
 
+# ---------------------------------------------------------------- plantilla para proveedores
+@api.get("/supplier-template")
+def supplier_template(_: User = Depends(auth.current_user)):
+    """Excel que Arcadia entrega al proveedor: columnas que Altara reconoce y, por categoría, qué debe traer la ficha."""
+    from altara.ingest import supplier_template as tpl
+    cats = store.master_taxonomy() or active()[1].taxonomy
+    labels = {a.name: a.label for a in store.list_attributes()}
+    return Response(tpl.build(cats, labels), headers={"Content-Disposition": 'attachment; filename="Plantilla_alta_productos.xlsx"'},
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
 # ---------------------------------------------------------------- unidades
 class UnitIn(BaseModel):
     unit: str = ""
@@ -824,10 +835,21 @@ def get_record(product_id: str):
     return rec
 
 
+FILL_SOURCES = {"correo": "Correo del proveedor", "llamada": "Llamada con el proveedor",
+                "fabricante": "Sitio o manual del fabricante", "producto": "Producto físico o empaque", "otro": "Otra fuente"}
+
+
+class FilledIn(BaseModel):
+    value: str
+    source: str
+    note: str = ""
+
+
 class DecisionIn(BaseModel):
     decision: str
     comment: str = ""
     chosen_values: dict[str, str] = {}
+    filled_values: dict[str, FilledIn] = {}
 
 
 @api.post("/records/{product_id}/decision")
@@ -835,10 +857,23 @@ def post_decision(product_id: str, body: DecisionIn, user: User = Depends(auth.c
     if body.decision not in ("aprobar", "rechazar", "editar"):
         raise HTTPException(400, "Decisión no válida.")
     run_id = _current_run_id()
-    if store.record(run_id, product_id) is None:
+    rec = store.record(run_id, product_id)
+    if rec is None:
         raise HTTPException(404, f"{product_id} no existe")
+    filled = {}
+    for name, f in body.filled_values.items():
+        if name not in rec.get("missing_required", []):
+            raise HTTPException(400, f"{name} no es un dato faltante de este producto.")
+        if not f.value.strip():
+            continue
+        if f.source not in FILL_SOURCES:
+            raise HTTPException(400, "Indica de dónde sale el dato.")
+        if f.source == "otro" and not f.note.strip():
+            raise HTTPException(400, "Con «Otra fuente», explica de dónde sale el dato.")
+        filled[name] = {"value": f.value.strip(), "source": f.source, "source_label": FILL_SOURCES[f.source],
+                        "note": f.note.strip()}
     d = HumanDecision(decision=body.decision, user=user.name, comment=body.comment,
-                      chosen_values=body.chosen_values,
+                      chosen_values=body.chosen_values, filled_values=filled,
                       ts=datetime.now(timezone.utc).isoformat(timespec="seconds"))
     store.save_decision(run_id, product_id, d, user_id=user.id)
     return get_record(product_id)

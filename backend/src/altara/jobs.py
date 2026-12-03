@@ -74,7 +74,7 @@ def _mode_model(use_llm: bool) -> tuple[str, str]:
         return "no-llm", "none"
     llm = LLMClient()
     if not llm.enabled:
-        raise LLMUnavailable("No hay credenciales de IA configuradas (GEMINI_API_KEY).")
+        raise LLMUnavailable("No hay credenciales de IA configuradas (GEMINI_API_KEY u OPENAI_API_KEY).")
     return "llm", llm.model_for("extraction")
 
 

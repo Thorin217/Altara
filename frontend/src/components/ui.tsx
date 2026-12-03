@@ -165,7 +165,10 @@ export function LoadState({ loading, error }: { loading: boolean; error: Error |
     return (
       <Empty title="No hay productos para revisar">
         <p>Cuando cargues un paquete de proveedor, los productos aparecerán aquí.</p>
-        <Link className="btn btn-primary" to="/cargas">Cargar un paquete</Link>
+        <div className="row" style={{ gap: 8, justifyContent: "center" }}>
+          <a className="btn" href="/api/supplier-template" download><Icon name="download" size={16} />Descargar plantilla</a>
+          <Link className="btn btn-primary" to="/cargas">Cargar un paquete</Link>
+        </div>
       </Empty>
     );
   if (error) return <div className="error">No se pudo cargar: {error.message}</div>;

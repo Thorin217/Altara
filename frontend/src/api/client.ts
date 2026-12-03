@@ -92,6 +92,7 @@ export const api = {
   settings: () => request<{ llm_available: boolean; llm_model: string | null }>("/settings"),
 
   package: () => request<PackageOverview>("/package"),
+  supplierTemplateUrl: "/api/supplier-template",
   packageById: (id: number) => request<PackageOverview>(`/packages/${id}`),
   packages: (q: Query = {}) => request<Page<PackageRow>>(`/packages${qs(q)}`),
   upload: (files: File[], name: string) => {
@@ -118,7 +119,7 @@ export const api = {
 
   records: (q: Query = {}) => request<RecordsPage>(`/records${qs(q)}`),
   record: (id: string) => request<ProductRecord>(`/records/${id}`),
-  decide: (id: string, body: Pick<HumanDecision, "decision" | "comment" | "chosen_values">) =>
+  decide: (id: string, body: Pick<HumanDecision, "decision" | "comment" | "chosen_values" | "filled_values">) =>
     post<ProductRecord>(`/records/${id}/decision`, body),
   metrics: () => request<Metrics>("/metrics"),
 };

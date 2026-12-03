@@ -12,6 +12,7 @@ import csv
 import hashlib
 import json
 import os
+import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -47,7 +48,8 @@ class LLMClient:
     def __init__(self, provider: str | None = None):
         cfg = config.load()["llm"]
         self.cfg = cfg
-        self.provider = provider or cfg["provider"]
+        # ALTARA_LLM_PROVIDER (en .env) elige el proveedor sin tocar config.yaml: gemini | openai | none
+        self.provider = provider or os.environ.get("ALTARA_LLM_PROVIDER") or cfg["provider"]
         self.cache_dir = config.path("cache")
         self.cost_log = config.path("output") / "cost_log.csv"
         self._sdk = None
@@ -60,10 +62,15 @@ class LLMClient:
             return False
         if self.provider == "gemini":
             return bool(self.cfg.get("vertex") or os.environ.get("GEMINI_API_KEY"))
-        return False  # openai / claude_vertex: pendientes de implementar en el adaptador
+        if self.provider == "openai":
+            return bool(os.environ.get("OPENAI_API_KEY"))
+        return False  # claude_vertex: pendiente de implementar en el adaptador
+
+    def _models(self) -> dict:
+        return self.cfg.get("openai_models", {}) if self.provider == "openai" else self.cfg["models"]
 
     def model_for(self, step: str) -> str:
-        return self.cfg["models"][step]
+        return self._models()[step]
 
     # -- llamada principal --------------------------------------------------
     def generate(self, *, step: str, product_id: str, system: str, prompt: str,
@@ -95,7 +102,7 @@ class LLMClient:
         """Reintenta con espera exponencial ante saturación/cuota; luego prueba el modelo de respaldo.
         Devuelve (data, tokens_entrada, tokens_salida, modelo_usado)."""
         candidates = [model]
-        fallback = self.cfg["models"].get("fallback")
+        fallback = self._models().get("fallback")
         if fallback and fallback != model:
             candidates.append(fallback)
         last: Exception | None = None
@@ -103,7 +110,8 @@ class LLMClient:
             for attempt in range(self.cfg.get("max_retries", 3) + 1):
                 try:
                     self._throttle(m)
-                    data, tin, tout = self._call_gemini(m, system, prompt, schema)
+                    call = self._call_openai if self.provider == "openai" else self._call_gemini
+                    data, tin, tout = call(m, system, prompt, schema)
                     return data, tin, tout, m
                 except Exception as exc:  # el SDK expone varios tipos; se decide por el mensaje
                     last = exc
@@ -112,19 +120,35 @@ class LLMClient:
                     time.sleep(min(2 ** attempt, 20))
         raise RuntimeError(f"LLM sin respuesta tras reintentos y respaldo: {last}") from last
 
+    _lock = threading.Lock()          # compartido: varios productos se procesan en paralelo
+
+    def _rpm(self, model: str) -> float | None:
+        """Llamadas por minuto permitidas. GEMINI_RPM (en .env) reemplaza el valor de config.yaml para el
+        modelo principal: 15 en la capa gratuita; con facturación activa se puede subir (p. ej. 1000)."""
+        env = os.environ.get("LLM_RPM") or (os.environ.get("GEMINI_RPM") if self.provider == "gemini" else None)
+        if env and model == self.model_for("extraction"):
+            return float(env) or None
+        return (self.cfg.get("rate_limits", {}).get(model) or {}).get("rpm")
+
     def _throttle(self, model: str) -> None:
-        """Espacia las llamadas según el RPM configurado (p. ej. 15 RPM → una cada 4 s)."""
-        rpm = (self.cfg.get("rate_limits", {}).get(model) or {}).get("rpm")
+        """Espacia las llamadas según el RPM (15 RPM → una cada 4 s), también entre hilos: cada hilo reserva
+        su turno bajo el candado y espera fuera de él."""
+        rpm = self._rpm(model)
         if not rpm:
             return
-        gap = 60.0 / rpm
-        wait = self._last_call.get(model, 0.0) + gap - time.monotonic()
-        if wait > 0:
-            time.sleep(wait)
-        self._last_call[model] = time.monotonic()
+        with self._lock:
+            now = time.monotonic()
+            turn = max(now, self._last_call.get(model, 0.0) + 60.0 / rpm)
+            self._last_call[model] = turn
+        if turn > now:
+            time.sleep(turn - now)
 
     # -- proveedores --------------------------------------------------------
     def _gemini(self):
+        with self._lock:
+            return self._gemini_locked()
+
+    def _gemini_locked(self):
         if self._sdk is None:
             from google import genai  # import diferido: el modo sin LLM no lo necesita
 
@@ -134,6 +158,27 @@ class LLMClient:
             else:
                 self._sdk = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
         return self._sdk
+
+    def _openai(self):
+        with self._lock:
+            if self._sdk is None:
+                from openai import OpenAI   # import diferido
+                self._sdk = OpenAI(api_key=os.environ["OPENAI_API_KEY"], timeout=self.cfg.get("timeout_s", 60))
+            return self._sdk
+
+    def _call_openai(self, model, system, prompt, schema):
+        """Salida estructurada de OpenAI: la respuesta se valida contra el mismo esquema Pydantic que con Gemini."""
+        resp = self._openai().chat.completions.parse(
+            model=model,
+            messages=[{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+            response_format=schema,
+            temperature=self.cfg.get("temperature", 0),
+        )
+        msg = resp.choices[0].message
+        if msg.parsed is None:
+            raise RuntimeError(f"OpenAI no devolvió el formato pedido: {msg.refusal or 'respuesta vacía'}")
+        usage = resp.usage
+        return msg.parsed, int(usage.prompt_tokens or 0), int(usage.completion_tokens or 0)
 
     def _call_gemini(self, model, system, prompt, schema):
         from google.genai import types
@@ -178,6 +223,10 @@ class LLMClient:
         }, ensure_ascii=False), encoding="utf-8")
 
     def _log(self, product_id: str, step: str, r: LLMResult) -> None:
+        with self._lock:
+            self._log_locked(product_id, step, r)
+
+    def _log_locked(self, product_id: str, step: str, r: LLMResult) -> None:
         self.cost_log.parent.mkdir(parents=True, exist_ok=True)
         new = not self.cost_log.exists()
         with self.cost_log.open("a", newline="", encoding="utf-8") as fh:

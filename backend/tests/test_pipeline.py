@@ -54,3 +54,36 @@ def test_invalid_citation_is_discarded():
     wrong_number = Candidate(value="2.0", unit="L", fragment_id="F06", quote="Capacidad 1.7 L")
     valid, rejected = verify({"capacidad_l": [good, invented, wrong_number]}, p.fragments)
     assert valid["capacidad_l"] == [good] and len(rejected) == 2
+
+
+def test_conflicts_do_not_depend_on_the_ai_listing_every_value(monkeypatch):
+    """Si la IA devuelve un solo valor (el de la ficha) y omite el del Excel, el conflicto se detecta igual:
+    los candidatos de las reglas se suman a los de la IA. Caso P004: Excel 40 h frente a ficha 30 h."""
+    from altara import extract, pipeline
+    from altara.ingest import load_package
+    from altara.rules import classify as rules_classify
+
+    pkg = load_package()
+    p004 = pkg.get("P004")
+
+    def lazy_ai(sources, template, llm):
+        full = extract.extract_rules(sources, template)
+        only_pdf = {n: [c for c in cs if c.fragment_id.startswith("pdf") or "pdf" in c.fragment_id.lower()][:1]
+                    for n, cs in full.candidates.items()}
+        return extract.Extraction(only_pdf, usage=[])
+
+    monkeypatch.setattr(extract, "extract_llm", lazy_ai)
+    from altara.llm.client import LLMResult
+
+    def result(data):
+        return LLMResult(data=data, input_tokens=0, output_tokens=0, cost_usd=0, model="fake", latency_ms=0, cached=True)
+
+    monkeypatch.setattr(extract, "classify_llm", lambda s, t, llm: (rules_classify.classify(s, t), result(None)))
+
+    class FakeLLM:
+        def generate(self, *, schema, **kw):     # solo redacta la descripción
+            return result(schema(description="Audífonos inalámbricos."))
+
+    rec = pipeline.process_product(p004, pkg, pipeline.RuleSet(), FakeLLM()).record
+    assert rec.status == "REVISION_HUMANA"
+    assert any(c.attribute == "autonomía_horas" and not c.resolved for c in rec.conflicts)

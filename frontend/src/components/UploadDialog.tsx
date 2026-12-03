@@ -137,6 +137,23 @@ export default function UploadDialog({ onClose }: { onClose: () => void }) {
         <input ref={input} type="file" multiple accept={ACCEPT.join(",")} hidden onChange={(e) => { add(e.target.files); e.target.value = ""; }} />
       </div>
 
+      <div className="pkg-check">
+        {([
+          ["sheet", "Excel de alta", "obligatorio · uno por paquete", files.some((f) => /\.(xlsx|zip)$/i.test(f.name))],
+          ["doc", "Fichas técnicas en PDF", "una por producto o un catálogo", files.some((f) => /\.(pdf|zip)$/i.test(f.name))],
+          ["mail", "Correos de aclaración", "opcional · .txt o .eml", files.some((f) => /\.(txt|eml)$/i.test(f.name))],
+        ] as const).map(([icon, title, sub, ok]) => (
+          <div key={title} className={`pkg-item${ok ? " ok" : ""}`}>
+            <Icon name={ok ? "check" : icon} size={16} />
+            <span><b>{title}</b><small>{sub}</small></span>
+          </div>
+        ))}
+      </div>
+      <p className="muted small" style={{ margin: 0 }}>
+        ¿El proveedor aún no tiene la plantilla? <a href={api.supplierTemplateUrl} download>Descárgala aquí</a>: trae las columnas que
+        Altara reconoce y, por categoría, los datos que debe incluir la ficha técnica.
+      </p>
+
       {files.length > 0 && (
         <ul className="file-list">
           {files.map((f) => {
@@ -165,7 +182,7 @@ export default function UploadDialog({ onClose }: { onClose: () => void }) {
             <label className={mode === "llm" ? "on" : ""} aria-disabled={!llm.available}>
               <input type="radio" name="mode" checked={mode === "llm"} disabled={!llm.available} onChange={() => setMode("llm")} />
               <Icon name="spark" size={18} />
-              <span><b>Con IA</b><small>{llm.available ? "Lee y cita las fuentes con Gemini" : "No configurada en este servidor"}</small></span>
+              <span><b>Con IA</b><small>{llm.available ? `Lee y cita las fuentes · ${llm.model ?? "IA"}` : "No configurada en este servidor"}</small></span>
             </label>
             <label className={mode === "no-llm" ? "on" : ""}>
               <input type="radio" name="mode" checked={mode === "no-llm"} onChange={() => setMode("no-llm")} />

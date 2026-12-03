@@ -9,6 +9,9 @@ La API usa `process_package` en segundo plano para las cargas desde la interfaz.
 from __future__ import annotations
 
 import argparse
+import dataclasses
+import os
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import csv
 import json
 import sys
@@ -124,6 +127,12 @@ def process_product(sources: ProductSources, pkg: Package, ruleset: RuleSet, llm
     if llm:
         cls, res = extract.classify_llm(sources, pkg.taxonomy, llm)
         usage.append(res)
+        if cls.certainty == "baja":
+            # La IA no respaldó su categoría con una cita válida: si las reglas la fijan con evidencia
+            # clara (p. ej. la fila «Tipo» de la ficha), vale esa; si no, sigue incierta y va a revisión.
+            by_rules = rules_classify.classify(sources, pkg.taxonomy)
+            if by_rules.certainty == "alta":
+                cls = dataclasses.replace(by_rules, note="La IA no citó la categoría; se fijó con la evidencia de la ficha.")
     else:
         cls = rules_classify.classify(sources, pkg.taxonomy)
     confirmed = ruleset.supplier_categories.get(fold(b.supplier))
@@ -141,7 +150,16 @@ def process_product(sources: ProductSources, pkg: Package, ruleset: RuleSet, llm
         notes.append(cls.note)
 
     # Paso 2b · candidatos
-    ex = extract.extract_llm(sources, template, llm) if llm else extract.extract_rules(sources, template)
+    ex = extract.extract_rules(sources, template)
+    if llm:
+        # Red de seguridad: la detección de conflictos no depende de que la IA liste todos los valores.
+        # Se suman los candidatos de las reglas (sin duplicar); todos pasan por la misma verificación de cita.
+        ai = extract.extract_llm(sources, template, llm)
+        for name, cands in ex.candidates.items():
+            have = {(c.fragment_id, str(c.value).strip().lower()) for c in ai.candidates.get(name, [])}
+            ai.candidates.setdefault(name, []).extend(
+                c for c in cands if (c.fragment_id, str(c.value).strip().lower()) not in have)
+        ex = ai
     usage.extend(ex.usage)
 
     # Paso 3 · evidencia
@@ -351,17 +369,27 @@ def process_package(pkg: Package, *, use_llm: bool, ruleset: RuleSet | None = No
     if use_llm:
         llm = LLMClient()
         if not llm.enabled:
-            raise LLMUnavailable("No hay credenciales de IA configuradas (GEMINI_API_KEY).")
+            raise LLMUnavailable("No hay credenciales de IA configuradas (GEMINI_API_KEY u OPENAI_API_KEY).")
     products = [p for p in pkg.products if not only or p.base.product_id == only]
-    records: list[ProductRecord] = []
     gaps: list[dict] = []
     seen: dict = {}
-    for i, p in enumerate(products, start=1):
-        if progress:
-            progress(i - 1, len(products), p.base.product_id)
-        result = process_product(p, pkg, ruleset, llm, seen)
-        records.append(result.record)
-        gaps.extend(result.gaps)
+    # Con IA, casi todo el tiempo es espera de red: varios productos a la vez. El RPM lo respeta el cliente.
+    workers = max(1, int(os.environ.get("ALTARA_WORKERS") or config.load()["llm"].get("workers", 4))) if llm else 1
+    results: list[ProductResult | None] = [None] * len(products)
+    done = 0
+    if progress:
+        progress(0, len(products), products[0].base.product_id if products else "")
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {pool.submit(process_product, p, pkg, ruleset, llm, seen): i for i, p in enumerate(products)}
+        for fut in as_completed(futures):
+            i = futures[fut]
+            results[i] = fut.result()
+            done += 1
+            if progress:
+                progress(done, len(products), products[i].base.product_id)
+    records: list[ProductRecord] = [r.record for r in results]
+    for r in results:
+        gaps.extend(r.gaps)
     if progress:
         progress(len(products), len(products), "")
     mode = "llm" if llm else "no-llm"
